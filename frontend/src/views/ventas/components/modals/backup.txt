@@ -1,0 +1,517 @@
+import { useEffect, useState, useRef } from "react";
+import type { Producto } from "../../../types";
+import "./BoletaSidebar.css";
+import { Dropdown } from "bootstrap";
+import ModalEfectivo from "./modals/ModalEfectivo";
+import ModalEfectivoTest from "./modals/ModalEfectivoTest";
+import ModalConfirmacion from "./modals/ModalConfirmacion";
+import ModalValidacion from "./modals/ModalValidacion";
+import ModalError from "./modals/ModalError";
+type Props = {
+  carrito: Producto[];
+  onCerrarVenta: (datos: {
+    comentario: string;
+    medioPago: string;
+    tipoEntrega: string;
+  }) => void;
+  onEliminarProducto: (producto: Producto) => void;
+  darkMode: boolean; // <-- Añadir esta línea
+};
+const BoletaSidebar = ({
+  carrito,
+  onCerrarVenta,
+  onEliminarProducto,
+  darkMode,
+}: Props) => {
+  // 🧠 Al inicio del componente
+  const [modalEfectivoVisible, setModalEfectivoVisible] = useState(false);
+  const [modalEfectivoShowClass, setModalEfectivoShowClass] = useState(false);
+  const [montoEfectivo, setMontoEfectivo] = useState("");
+
+  const [medioPago, setMedioPago] = useState("Efectivo");
+  const [tipoEntrega, setTipoEntrega] = useState("local");
+  const [validacionVisible, setValidacionVisible] = useState(false);
+  const [mensajeValidacion, setMensajeValidacion] = useState("");
+  const [mensajeErrorVisible, setMensajeErrorVisible] = useState(false);
+  const [mensajeError, setMensajeError] = useState("");
+  const [modalVisible, setModalVisible] = useState(false);
+  const [modalShowClass, setModalShowClass] = useState(false);
+  const [comentario, setComentario] = useState("");
+  const [validacionShowClass, setValidacionShowClass] = useState(false);
+  const medioPagoRef = useRef<HTMLDivElement>(null);
+  const tipoEntregaRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (validacionVisible) {
+      setTimeout(() => {
+        setValidacionShowClass(true);
+      }, 10);
+    } else {
+      setValidacionShowClass(false);
+    }
+  }, [validacionVisible]);
+
+  useEffect(() => {
+    if (medioPagoRef.current) {
+      const btnMedioPago = medioPagoRef.current.querySelector(
+        '[data-bs-toggle="dropdown"]'
+      );
+      if (btnMedioPago) new Dropdown(btnMedioPago);
+    }
+    if (tipoEntregaRef.current) {
+      const btnTipoEntrega = tipoEntregaRef.current.querySelector(
+        '[data-bs-toggle="dropdown"]'
+      );
+      if (btnTipoEntrega) new Dropdown(btnTipoEntrega);
+    }
+  }, []);
+
+  const agruparProductos = (productos: Producto[]) => {
+    const agrupados: Record<
+      string,
+      { nombre: string; cantidad: number; precio: number }
+    > = {};
+
+    productos.forEach((producto) => {
+      if (agrupados[producto.nombre]) {
+        agrupados[producto.nombre].cantidad += 1;
+      } else {
+        agrupados[producto.nombre] = {
+          nombre: producto.nombre,
+          cantidad: 1,
+          precio: producto.precio, // Se asume mismo precio por nombre
+        };
+      }
+    });
+
+    return Object.values(agrupados);
+  };
+  const token = localStorage.getItem("token");
+
+  function parseJwt(token: string) {
+    try {
+      const base64Payload = token.split(".")[1];
+      const payload = atob(base64Payload);
+      return JSON.parse(payload);
+    } catch (e) {
+      console.error("Error decodificando token:", e);
+      return null;
+    }
+  }
+  const handleEfectivoConfirmado = async () => {
+    const monto = Number(montoEfectivo);
+    if (isNaN(monto) || monto < total) {
+      setMensajeValidacion("El monto recibido no es suficiente.");
+      setValidacionVisible(true);
+      return;
+    }
+
+    setModalEfectivoShowClass(false);
+
+    setTimeout(async () => {
+      setModalEfectivoVisible(false);
+
+      try {
+        // Paso 1: Guardar boleta en la BD
+        const res = await fetch("http://localhost:3001/api/boleta", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            carrito,
+            medioPago,
+            tipo_retiro: tipoEntrega,
+            comentario,
+            idUsuario: userId,
+          }),
+        });
+
+        if (!res.ok) throw new Error("Error al guardar la boleta");
+
+        const data = await res.json();
+        const idBoleta = data.id_boleta;
+        const vuelto = monto - total;
+
+        // Paso 2: Imprimir boleta
+        await fetch("http://localhost:3001/api/imprimir-boleta", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            carrito,
+            medioPago,
+            tipoEntrega,
+            comentario,
+            cajero,
+            idBoleta,
+            montoRecibido: monto,
+            vuelto,
+          }),
+        });
+
+        // Paso 3: Limpiar y cerrar
+        onCerrarVenta({ comentario, medioPago, tipoEntrega });
+        setComentario("");
+        setMedioPago("Efectivo");
+        setTipoEntrega("local");
+        setMontoEfectivo("");
+        window.location.reload(); // Opcional: fuerza limpieza
+      } catch (error) {
+        console.error("Error al cerrar venta con efectivo:", error);
+        setMensajeError(
+          "Ocurrió un error al cerrar la venta. Intente nuevamente."
+        );
+        setMensajeErrorVisible(true);
+      }
+    }, 300);
+  };
+
+  const capitalize = (str: string) =>
+    str.charAt(0).toUpperCase() + str.slice(1).toLowerCase();
+  const payload = token ? parseJwt(token) : null;
+  const userId = payload?.id;
+  const nombre = payload?.nombre || "";
+  const apellido = payload?.apellido || "";
+
+  const cajero = `${capitalize(nombre)} ${capitalize(apellido)}`;
+
+  const handleCerrarVentaClick = () => {
+    if (carrito.length === 0) {
+      setMensajeValidacion("No puedes cerrar una venta sin productos.");
+      setValidacionVisible(true);
+      return;
+    }
+
+    if (
+      medioPago === "Seleccionar medio de pago" ||
+      tipoEntrega === "Seleccionar tipo de entrega"
+    ) {
+      setMensajeValidacion(
+        "Por favor, seleccione medio de pago y tipo de entrega."
+      );
+      setValidacionVisible(true);
+      return;
+    }
+
+    if (medioPago === "Efectivo") {
+      setModalEfectivoVisible(true);
+      setTimeout(() => setModalEfectivoShowClass(true), 10);
+    } else {
+      // si no es efectivo, mostrar el modal de confirmación de siempre
+      setModalVisible(true);
+      setTimeout(() => setModalShowClass(true), 10);
+    }
+  };
+
+  const handleModalOk = async () => {
+    setModalShowClass(false);
+
+    setTimeout(async () => {
+      setModalVisible(false);
+      console.log("Enviando datos:", {
+        carrito,
+        medioPago,
+        tipoEntrega,
+        comentario,
+      });
+
+      // Llamada al backend
+      try {
+        const res = await fetch("http://localhost:3001/api/boleta", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            carrito,
+            medioPago,
+            tipo_retiro: tipoEntrega, // <--- cambiar aquí
+            comentario,
+            idUsuario: userId,
+          }),
+        });
+
+        if (!res.ok) {
+          throw new Error("Error al guardar la boleta");
+        }
+
+        const data = await res.json();
+        console.log("Boleta creada con ID:", data.id_boleta);
+        window.location.reload(); // 🔄 Recarga la página después de imprimir
+      } catch (error) {
+        console.error("Error al cerrar venta:", error);
+        setMensajeError(
+          "Ocurrió un error al cerrar la venta. Por favor, intenta nuevamente."
+        );
+        setMensajeErrorVisible(true);
+        return;
+      }
+
+      // Limpieza
+      onCerrarVenta({
+        comentario,
+        medioPago,
+        tipoEntrega,
+      });
+
+      setComentario("");
+      setMedioPago("Seleccionar medio de pago");
+      setTipoEntrega("Seleccionar tipo de entrega");
+    }, 300);
+
+    // Después de guardar la boleta con éxito
+    try {
+      const res = await fetch("http://localhost:3001/api/boleta", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          carrito,
+          medioPago,
+          tipo_retiro: tipoEntrega,
+          comentario,
+          idUsuario: userId,
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error("Error al guardar la boleta");
+      }
+
+      const data = await res.json();
+      console.log("Boleta creada con ID:", data.id_boleta);
+
+      // ✅ Llamada a la API para imprimir la boleta
+      await fetch("http://localhost:3001/api/imprimir-boleta", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          carrito,
+          medioPago,
+          tipoEntrega,
+          comentario,
+          cajero,
+          idBoleta: data.id_boleta, // 👈 AQUI SE ENVÍA EL ID
+        }),
+      });
+    } catch (error) {
+      console.error("Error al cerrar venta:", error);
+      setMensajeError(
+        "Ocurrió un error al cerrar la venta. Por favor, intenta nuevamente."
+      );
+      setMensajeErrorVisible(true);
+      return;
+    }
+  };
+  useEffect(() => {
+    const sidebar = document.getElementById("sidebarBoleta");
+    const handleHidden = () => {
+      setComentario(""); // ✅ Limpieza cuando se cierra el sidebar
+    };
+
+    sidebar?.addEventListener("hidden.bs.offcanvas", handleHidden);
+    return () => {
+      sidebar?.removeEventListener("hidden.bs.offcanvas", handleHidden);
+    };
+  }, []);
+
+  const total = carrito.reduce((sum, item) => sum + Number(item.precio), 0);
+  const neto = total * 0.81;
+  const iva = total * 0.19;
+
+  return (
+    <>
+      <div
+        className="offcanvas offcanvas-end"
+        tabIndex={-1}
+        id="sidebarBoleta"
+        data-bs-backdrop="static"
+        data-bs-keyboard="false"
+      >
+        <div className="offcanvas-body d-flex flex-column">
+          <button
+            type="button"
+            data-bs-dismiss="offcanvas"
+            className="btn btn-danger align-self-end btn-cerrar"
+          >
+            Cerrar
+          </button>
+
+          <div className="row boleta-contenedor">
+            <div
+              className={`row boleta-encabezado ${darkMode ? "dark-mode" : ""}`}
+            ></div>
+
+            <div
+              className={`row boleta-productos ${darkMode ? "dark-mode" : ""}`}
+            >
+              {carrito.length === 0 ? (
+                <p>No hay productos en la boleta</p>
+              ) : (
+                <ul
+                  className="list-group"
+                  style={{ padding: "0", borderRadius: "0" }}
+                >
+                  {agruparProductos(carrito).map((item, index) => (
+                    <li
+                      className={`list-group-item d-flex justify-content-between boleta-item ${
+                        index % 2 === 0
+                          ? `boleta-item-par ${darkMode ? "dark-mode" : ""}`
+                          : `boleta-item-impar ${darkMode ? "dark-mode" : ""}`
+                      }`}
+                      key={index}
+                    >
+                      <span>
+                        {item.nombre}
+                        {item.cantidad > 1 && ` x${item.cantidad}`}
+                      </span>
+
+                      <div className="d-flex align-items-center gap-2">
+                        <span>
+                          {new Intl.NumberFormat("es-CL", {
+                            style: "currency",
+                            currency: "CLP",
+                          }).format(item.precio * item.cantidad)}
+                        </span>
+                        <button
+                          className="btn btn-sm btn-danger btn-eliminar p-1"
+                          onClick={() =>
+                            onEliminarProducto({
+                              nombre: item.nombre,
+                              precio: item.precio,
+                              id: 0, // Si usas ID, deberías pasarlo correctamente
+                            })
+                          }
+                          title="Eliminar una unidad"
+                        >
+                          X
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="row d-flex align-items-center justify-content-between boleta-total">
+              <div className="boleta-total-contenido">
+                <h4>NETO</h4>
+                <h3>
+                  {new Intl.NumberFormat("es-CL", {
+                    style: "currency",
+                    currency: "CLP",
+                  }).format(neto)}
+                </h3>
+              </div>
+
+              <div className="boleta-total-contenido">
+                <h4>IVA (19%)</h4>
+                <h3>
+                  {new Intl.NumberFormat("es-CL", {
+                    style: "currency",
+                    currency: "CLP",
+                  }).format(iva)}
+                </h3>
+              </div>
+
+              <div className="boleta-total-contenido">
+                <h4>TOTAL</h4>
+                <h3>
+                  {new Intl.NumberFormat("es-CL", {
+                    style: "currency",
+                    currency: "CLP",
+                  }).format(total)}
+                </h3>
+              </div>
+            </div>
+          </div>
+
+          <div className="row boleta-comentario mb-1">
+            <label htmlFor="comentario">Comentario</label>
+            <textarea
+              id="comentario"
+              className={`form-control ${darkMode ? "dark-mode" : ""}`}
+              rows={2}
+              placeholder="Ej: no agregar cebolla"
+              value={comentario}
+              onChange={(e) => setComentario(e.target.value)}
+              maxLength={255}
+            />
+          </div>
+
+          <div className="row boleta-opciones">
+            {/* MEDIO DE PAGO */}
+            <div className="row mb-1">
+              <label htmlFor="medioPago">Seleccionar medio de pago</label>
+
+              <select
+                id="medioPago"
+                className={`form-select ${darkMode ? "dark-mode" : ""}`}
+                value={medioPago}
+                onChange={(e) => setMedioPago(e.target.value)}
+              >
+                <option value="Efectivo">Efectivo</option>
+                <option value="Débito">Débito</option>
+                <option value="Crédito">Crédito</option>
+                <option value="Transferencia">Transferencia</option>
+              </select>
+
+              <label htmlFor="tipoEntrega">Seleccionar tipo de entrega</label>
+              <select
+                id="tipoEntrega"
+                className={`form-select ${darkMode ? "dark-mode" : ""}`}
+                value={tipoEntrega}
+                onChange={(e) => setTipoEntrega(e.target.value)}
+              >
+                <option value="local">Retiro en local</option>
+                <option value="envio">Delivery</option>
+              </select>
+            </div>
+
+            <div className="row boleta-cerrar">
+              <button
+                className="btn btn-success w-100"
+                onClick={handleCerrarVentaClick}
+              >
+                Cerrar venta
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Modal */}
+      <ModalConfirmacion
+        visible={modalVisible}
+        showClass={modalShowClass}
+        onConfirmar={handleModalOk}
+      />
+
+      <ModalValidacion
+        visible={validacionVisible}
+        showClass={validacionShowClass}
+        mensaje={mensajeValidacion}
+        onCerrar={() => {
+          setValidacionShowClass(false);
+          setTimeout(() => setValidacionVisible(false), 300);
+        }}
+      />
+
+      <ModalError
+        visible={mensajeErrorVisible}
+        mensaje={mensajeError}
+        onCerrar={() => setMensajeErrorVisible(false)}
+      />
+
+      <ModalEfectivo
+        visible={modalEfectivoVisible}
+        showClass={modalEfectivoShowClass}
+        total={total}
+        montoEfectivo={montoEfectivo}
+        setMontoEfectivo={setMontoEfectivo}
+        onCancelar={() => {
+          setModalEfectivoShowClass(false);
+          setTimeout(() => setModalEfectivoVisible(false), 300);
+        }}
+        onConfirmar={handleEfectivoConfirmado}
+      />
+    </>
+  );
+};
+
+export default BoletaSidebar;
